@@ -13,7 +13,11 @@ import pytest
 from fastapi.testclient import TestClient
 from pytest_mock import MockFixture
 
-from app.adapters import RaceclassesNotFoundError, RaceplanNotFoundError
+from app.adapters import (
+    RaceclassesNotFoundError,
+    RaceNotFoundError,
+    RaceplanNotFoundError,
+)
 from app.models import IndividualSprintRace, IntervalStartRace, Raceplan
 
 
@@ -927,19 +931,24 @@ async def test_get_all_raceplans_individual_sprint(
 
 @pytest.mark.integration
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing", [(), (1,), (0, 1, 2, 3)], ids=["intact", "one-missing", "all-missing"]
+)
 async def test_delete_raceplan_by_id(
     client: TestClient,
     mocker: MockFixture,
     token: MockFixture,
     raceplan_interval_start: Raceplan,
+    interval_start_races: list[IntervalStartRace],
+    missing: tuple[int, ...],
 ) -> None:
-    """Should return No Content."""
+    """Delete the plan and remaining races even after individual races were deleted."""
     raceplan_id = raceplan_interval_start.id
     mocker.patch(
         "app.adapters.raceplans_adapter.RaceplansAdapter.get_raceplan_by_id",
         return_value=raceplan_interval_start,
     )
-    mocker.patch(
+    delete_plan = mocker.patch(
         "app.adapters.raceplans_adapter.RaceplansAdapter.delete_raceplan",
         return_value=raceplan_id,
     )
@@ -949,9 +958,14 @@ async def test_delete_raceplan_by_id(
     )
     mocker.patch(
         "app.adapters.races_adapter.RacesAdapter.get_race_by_id",
-        side_effect=raceplan_interval_start.races,
+        side_effect=[
+            RaceNotFoundError(f"Race with id {race.id} not found.")
+            if i in missing
+            else race
+            for i, race in enumerate(interval_start_races)
+        ],
     )
-    mocker.patch(
+    delete_race = mocker.patch(
         "app.adapters.races_adapter.RacesAdapter.delete_race",
         return_value=None,
     )
@@ -964,7 +978,14 @@ async def test_delete_raceplan_by_id(
 
     resp = client.delete(f"/raceplans/{raceplan_id}", headers=headers)
     assert resp.status_code == HTTPStatus.NO_CONTENT
-    assert delete_race_results.await_count == len(raceplan_interval_start.races)
+    expected = [
+        mocker.call(race.id)
+        for i, race in enumerate(interval_start_races)
+        if i not in missing
+    ]
+    assert delete_race_results.await_args_list == expected
+    assert delete_race.await_args_list == expected
+    delete_plan.assert_awaited_once_with(raceplan_id)
 
 
 # Bad cases

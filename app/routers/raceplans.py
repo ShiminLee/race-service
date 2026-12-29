@@ -1,5 +1,6 @@
 """Resource module for raceplans resources."""
 
+import contextlib
 import logging
 from http import HTTPStatus
 from typing import Annotated
@@ -97,8 +98,10 @@ async def delete_raceplan(raceplan_id: UUID) -> Response:
     try:
         raceplan = await RaceplansAdapter.get_raceplan_by_id(raceplan_id)
         for race_id in raceplan.races:
-            await RacesService.delete_race(race_id)
+            # A race may have been deleted individually or on an earlier attempt.
+            with contextlib.suppress(RaceNotFoundError):
+                await RacesService.delete_race(race_id)
         await RaceplansService.delete_raceplan(raceplan_id)
-    except (RaceplanNotFoundError, RaceNotFoundError) as e:
+    except RaceplanNotFoundError as e:
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail=str(e)) from e
     return Response(status_code=HTTPStatus.NO_CONTENT)
